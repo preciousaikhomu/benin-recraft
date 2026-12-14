@@ -255,3 +255,5 @@ body{background:var(--paper)}
 .tiles .k{background:#fff}
 input,select,textarea,.card,.kpi,.scroll,.steps{background:#fff}
 @media(max-width:1000px){.nav{background:var(--paper)}}
+
+.asst-result ul{margin:8px 0 0 18px;padding:0}.asst-result .notice{margin-bottom:0}

@@ -402,7 +402,7 @@ function resetPage() {
 /* ---------- dashboard ---------- */
 function navItems() {
   const r = state.profile.role; const items = [['', 'Overview']];
-  if (r === 'maker') items.push(['products', 'My products'], ['requests', 'Material requests'], ['fulfil', 'Orders to fulfil']);
+  if (r === 'maker') items.push(['products', 'My products'], ['assistant', 'Listing assistant'], ['requests', 'Material requests'], ['fulfil', 'Orders to fulfil']);
   if (r === 'producer') items.push(['materials', 'My materials'], ['requests', 'Requests from makers']);
   if (r === 'admin') items.push(['admin/approvals', 'Approvals'], ['admin/products', 'Product review'], ['admin/orders', 'All orders'], ['admin/matches', 'Material matches'], ['admin/partners', 'Partner channels'], ['admin/inquiries', 'Inquiries']);
   if (r !== 'admin') items.push(['orders', 'My orders']);
@@ -426,6 +426,7 @@ async function dash(seg) {
   else if (a === 'profile') out = await pProfile();
   else if (a === 'orders') out = await pOrders();
   else if (a === 'products' && r === 'maker') out = seg[1] ? await pProductForm(seg[1]) : await pProducts();
+  else if (a === 'assistant' && r === 'maker') out = pAssistant();
   else if (a === 'fulfil' && r === 'maker') out = await pFulfil();
   else if (a === 'materials' && r === 'producer') out = seg[1] ? await pMaterialForm(seg[1]) : await pMaterials();
   else if (a === 'requests' && (r === 'maker' || r === 'producer')) out = await pRequests();
@@ -513,6 +514,62 @@ async function pProductForm(id) {
     <div class="row"><button class="btn alt" type="submit" name="intent" value="draft">Save as draft</button>
       ${p.status === 'published' ? '' : html`<button class="btn" type="submit" name="intent" value="pending">Submit for review</button>`}
       <a href="#/app/products">Cancel</a></div></form>`;
+}
+
+/* maker: photo to listing assistant */
+const ASST_CHANNELS = [['shop', 'Benin ReCraft shop'], ['jumia', 'Jumia'], ['ebay', 'eBay'], ['amazon_handmade', 'Amazon Handmade']];
+let asst = { blob: null, data: null, result: null };
+function pAssistant() {
+  asst = { blob: null, data: null, result: null };
+  const ok = state.profile.status === 'approved' || state.profile.role === 'admin';
+  return html`${head('Listing assistant')}
+  <p class="muted" style="margin-top:-8px;max-width:60ch">Take one clear photo of your product. The assistant writes a draft listing you can edit. It only describes what it can see and what you tell it, so check every line before you publish.</p>
+  ${ok ? '' : note('The assistant opens once the team approves your account.')}
+  <form class="form" data-form="assistant">
+    ${fld('Product photo', raw('<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required>'), 'One item, in good light. JPG, PNG or WebP.')}
+    <div class="two">${fld('Write it for', sel('channel', ASST_CHANNELS, 'shop'))}${fld('Your price (₦, optional)', inp('price', { type: 'number', min: 0, step: '0.01' }))}</div>
+    ${fld('What is it made from?', inp('materials', { maxlength: 200, placeholder: 'e.g. recycled tyre rubber, ankara offcuts' }), 'Only say recycled if it is true. The listing will repeat what you write here.')}
+    ${fld('Anything else buyers should know', area('notes', '', { maxlength: 800, placeholder: 'Size, colours, how long it takes to make, the story behind it.' }))}
+    <p class="small muted">When you press the button, your photo and these answers are sent to an AI service to write the draft. Nothing is published.</p>
+    <div><button class="btn" type="submit" ${ok ? '' : 'disabled'}>Write my listing</button> <span id="asst-status" class="small muted" role="status"></span></div>
+  </form>
+  <div id="asst-out"></div>`;
+}
+function downscale(file, max = 1280) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      let qy = 0.85;
+      const step = () => c.toBlob(b => {
+        if (!b) return reject(new Error('Could not read that photo.'));
+        const fr = new FileReader();
+        fr.onload = () => { const d = String(fr.result); if (d.length > 1400000 && qy > 0.4) { qy -= 0.15; step(); } else if (d.length > 1400000) reject(new Error('That photo is too large. Try a smaller one.')); else resolve({ blob: b, data: d }); };
+        fr.onerror = () => reject(new Error('Could not read that photo.')); fr.readAsDataURL(b);
+      }, 'image/jpeg', qy);
+      step();
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That file could not be opened as a photo.')); };
+    img.src = url;
+  });
+}
+function asstResult(r, price) {
+  return html`<form class="form card asst-result" data-form="asstsave" style="margin-top:24px">
+    <h2 style="margin:0;font-size:1.4rem">Your draft</h2>
+    ${r.needs_check.length ? html`<div class="notice"><strong>Check before you publish</strong><ul>${r.needs_check.map(x => html`<li>${x}</li>`)}</ul></div>` : ''}
+    ${fld('Product name', inp('name', { value: r.title, required: true, maxlength: 120 }))}
+    <div class="two">${fld('Category', sel('category', CATS.map(c => [c, c]), r.category))}${fld('Made from', inp('materials_used', { value: r.materials_used, maxlength: 500 }))}</div>
+    ${fld('Description', area('description', r.description, { maxlength: 3000 }))}
+    ${fld('Key points', area('bullets', r.bullet_points.join('\n'), { maxlength: 1200 }), 'One per line.')}
+    ${fld('The story behind it', area('culture_story', r.culture_story, { maxlength: 3000 }), 'Left blank if the photo and your notes gave no story. Add your own.')}
+    ${fld('Search keywords', inp('keywords', { value: r.keywords.join(', '), maxlength: 400 }))}
+    ${fld('Care', inp('care', { value: r.care, maxlength: 300 }))}
+    <div class="two">${fld('Price (₦)', inp('price', { type: 'number', min: 0, step: '0.01', value: price, required: true }))}${fld('Stock', inp('stock', { type: 'number', min: 0, step: '1', value: 1, required: true }))}</div>
+    <div class="row"><button class="btn" type="submit">Save as a draft product</button><button class="btn alt" type="button" data-act="asstcopy">Copy text for ${(ASST_CHANNELS.find(c => c[0] === r.channel) || [0, 'this channel'])[1]}</button></div>
+    <p class="small muted">Saving creates a draft in My products with this photo. You can still edit it and then submit it for review.</p></form>`;
 }
 async function pFulfil() {
   const list = await q(sb.from('order_items').select('*,orders(created_at,shipping_name,shipping_phone,shipping_address,country,status)').eq('maker_id', state.profile.id).order('id', { ascending: false }).limit(200));
@@ -615,6 +672,11 @@ async function aInquiries() {
 /* ---------- actions ---------- */
 const refresh = () => router(true);
 const actions = {
+  asstcopy(el) {
+    const f = el.closest('form'); const g = n => (f.elements[n] || {}).value || '';
+    const txt = [g('name'), '', g('description'), '', ...g('bullets').split('\n').filter(Boolean).map(x => '• ' + x), g('materials_used') ? '\nMade from: ' + g('materials_used') : '', g('care') ? 'Care: ' + g('care') : '', g('culture_story') ? '\n' + g('culture_story') : '', g('keywords') ? '\nKeywords: ' + g('keywords') : ''].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Copied.'), () => { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); toast('Copied.'); } catch (e) { toast('Could not copy. Select the text and copy it by hand.', true); } t.remove(); });
+  },
   burger(el) { const n = $('#nav'); const o = n.classList.toggle('open'); el.setAttribute('aria-expanded', String(o)); },
   go(el) { location.hash = el.dataset.to; },
   async logout() { await sb.auth.signOut(); state.user = null; state.profile = null; renderHeader(); location.hash = '#/'; toast('Signed out.'); },
@@ -648,6 +710,34 @@ const changes = {
 };
 const trim = (fd, k) => String(fd.get(k) || '').trim();
 const forms = {
+  async assistant(fd) {
+    const file = fd.get('image'); if (!file || !file.size) throw new Error('Choose a photo first.');
+    if (!/^image[/](jpeg|png|webp)$/.test(file.type)) throw new Error('Photo must be a JPG, PNG or WebP image.');
+    if (file.size > 15 * 1024 * 1024) throw new Error('Photo must be 15 MB or smaller.');
+    const st = $('#asst-status'); if (st) st.textContent = 'Reading your photo and writing. This takes about 10 seconds.';
+    try {
+      const img = await downscale(file); asst.blob = img.blob; asst.data = img.data;
+      const { data: ses } = await sb.auth.getSession(); const tok = ses && ses.session && ses.session.access_token; if (!tok) throw new Error('Please sign in again.');
+      const price = trim(fd, 'price');
+      const res = await fetch('/api/listing', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ image: img.data, channel: fd.get('channel'), materials: trim(fd, 'materials'), notes: trim(fd, 'notes'), price: price === '' ? null : Number(price) }) });
+      let j = {}; try { j = await res.json(); } catch (e) {}
+      if (!res.ok) throw new Error(j.error || 'The assistant could not write the listing. Try again.');
+      asst.result = j;
+      $('#asst-out').innerHTML = String(asstResult(j, price)); $('#asst-out').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } finally { if (st) st.textContent = ''; }
+  },
+  async asstsave(fd) {
+    if (!asst.blob) throw new Error('The photo is missing. Start again from the top.');
+    const price = Number(fd.get('price')), stock = parseInt(fd.get('stock'), 10);
+    if (!(price >= 0) || !(stock >= 0) || fd.get('price') === '') throw new Error('Enter a price and a stock number.');
+    const path = `${state.user.id}/${crypto.randomUUID()}.jpg`;
+    const { error } = await sb.storage.from('product-images').upload(path, asst.blob, { contentType: 'image/jpeg', upsert: false }); if (error) throw error;
+    const image_url = sb.storage.from('product-images').getPublicUrl(path).data.publicUrl;
+    const pts = trim(fd, 'bullets').split('\n').map(x => x.trim()).filter(Boolean);
+    const desc = [trim(fd, 'description'), pts.map(x => '• ' + x).join('\n'), trim(fd, 'care') ? 'Care: ' + trim(fd, 'care') : ''].filter(Boolean).join('\n\n');
+    await q(sb.from('products').insert({ maker_id: state.user.id, status: 'draft', name: trim(fd, 'name'), category: fd.get('category'), materials_used: trim(fd, 'materials_used') || null, description: desc.slice(0, 3000) || null, culture_story: trim(fd, 'culture_story') || null, price, stock, image_url }));
+    toast('Saved as a draft. Check it, then submit it for review.'); location.hash = '#/app/products';
+  },
   shopfilter(fd) { const p = new URLSearchParams(); if (fd.get('cat')) p.set('cat', fd.get('cat')); if (trim(fd, 's')) p.set('s', trim(fd, 's')); location.hash = '#/shop' + (p.toString() ? '?' + p : ''); },
   async inquiry(fd, f) {
     await q(sb.from('inquiries').insert({ kind: fd.get('kind'), name: trim(fd, 'name'), email: trim(fd, 'email'), phone: trim(fd, 'phone') || null, message: trim(fd, 'message') }));

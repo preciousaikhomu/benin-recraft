@@ -18,6 +18,7 @@
       ]
     }
   ],
+  "functions": { "api/listing.js": { "maxDuration": 30 } },
   "crons": [
     {
       "path": "/api/keepalive",
